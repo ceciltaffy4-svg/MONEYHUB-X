@@ -1,0 +1,31 @@
+{
+  "name": "moneyhubx",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MoneyHub X — HustlePay MVP (Stage 1)",
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=24.21 <25",
+    "npm": ">=11 <12"
+  },
+  "workspaces": [
+    "apps/api"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace @moneyhubx/api",
+    "dev:api": "npm run start:dev --workspace @moneyhubx/api",
+    "start:prod": "npm run start:prod --workspace @moneyhubx/api",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "npm run test:unit --workspaces --if-present && npm run test:e2e --workspaces --if-present",
+    "test:unit": "npm run test:unit --workspaces --if-present",
+    "test:e2e": "npm run test:e2e --workspaces --if-present",
+    "ci": "npm run format:check && npm run lint && npm run typecheck && npm run test && npm run build"
+  },
+  "devDependencies": {
+    "prettier": "3.10.3"
+  }
+}

@@ -50,7 +50,7 @@ upgrading.
 | Package manager | **npm workspaces**, single lockfile | npm 11.19.0 | Already installed; avoids pnpm/yarn symlink and hoisting friction with Metro/Expo on Windows. |
 | Validation + shared contracts | **Zod 4** in `packages/shared`, used through NestJS 12's built-in `StandardSchemaValidationPipe` and `@nestjs/swagger`'s Standard Schema OpenAPI converter | `zod` 4.6.7, `@nestjs/common` 12.7.2, `@nestjs/swagger` 12.1.3 | NestJS 12 validates Standard Schema natively, so Zod schemas produce both runtime validation and OpenAPI docs **and** are reusable by the mobile and admin apps. Do **not** use `nestjs-zod@5.6`: its peer range stops at NestJS/common 11 and swagger 11. |
 | Database | **PostgreSQL 18** (managed), integer minor units, `BIGINT` for amounts | Render default 18 | ACID transactions, `SELECT … FOR UPDATE`, CHECK / UNIQUE / deferred constraints, triggers to block UPDATE/DELETE on ledger entries. |
-| DB access + migrations | **Drizzle ORM 0.45** + **drizzle-kit 0.31** + `pg` (node-postgres) 8.23, with **plain SQL migration files committed and human-reviewed** | `drizzle-orm` 0.45.4, `drizzle-kit` 0.31.11, `pg` 8.23.1, `drizzle-kit` 0.31.11 | Explicit SQL semantics, `.for('update')` row locks for ledger posting, parameterised queries by default, no native/query-engine binary. All constraints and append-only triggers are written in reviewable SQL. Ledger queries may use raw SQL via `sql` templates. |
+| DB access + migrations | **Drizzle ORM 0.45** + **drizzle-kit 0.31** + `pg` (node-postgres) 8.23, with **plain SQL migration files committed and human-reviewed** | `drizzle-orm` 0.45.4, `drizzle-kit` 0.31.11, `pg` 8.23.1 | Explicit SQL semantics, `.for('update')` row locks for ledger posting, parameterised queries by default, no native/query-engine binary. All constraints and append-only triggers are written in reviewable SQL. Ledger queries may use raw SQL via `sql` templates. **Backend foundation note:** only `pg` is installed now for the connection pool (`DatabaseService`); Drizzle ORM and drizzle-kit are added in the schema-map/migrations task so the lockfile reflects only what is actually used. |
 | Auth tokens | `@nestjs/jwt` 12 access tokens (short-lived); opaque refresh tokens stored **hashed** in PostgreSQL with rotation, reuse detection and revocation | `@nestjs/jwt` 12.0.5 | Refresh tokens can be revoked server-side; access tokens stay stateless for horizontal scaling. |
 | Password / PIN / OTP hashing | **Argon2id** via `@node-rs/argon2` (prebuilt binaries for win32-x64 and linux-x64-gnu) | 2.2.2 | Memory-hard and OWASP-recommended; no node-gyp build step on Windows. Withdrawal PIN is a separate Argon2id hash, never sent by SMS. OTPs stored hashed with expiry and attempt limits. |
 | Config | `@nestjs/config` 12 + Zod schema validated at bootstrap (fail fast) | 12.1.1 | Invalid or missing configuration stops the app before serving traffic. |
@@ -58,7 +58,8 @@ upgrading.
 | Rate limiting | `@nestjs/throttler` 6.8 with Redis-backed storage | 6.8.0 | Shared counters work across multiple API instances; per-endpoint limits for auth, OTP, funding, withdrawals, callbacks and sensitive admin actions. |
 | API docs | `@nestjs/swagger` 12.1 → OpenAPI 3 document; non-production UI or auth-gated | 12.1.3 | Documented contracts for mobile, admin and the admin client generator. |
 | Queue / delayed jobs | `@nestjs/bullmq` 12 + `bullmq` 6.7 + `ioredis` 6.2 on managed Redis/Valkey with **`maxmemory-policy noeviction`**, private network + TLS | 12.0.2 / 6.7.15 / 6.2.0 | Delayed escrow timers, callback processing, status sweeper, retries with backoff. Persistent TCP connection is required; do not use request-billed serverless Redis for BullMQ. |
-| Tests | **Jest 30 + ts-jest 29.4** + `supertest` 7.3 + `@testcontainers/postgresql` 12.2 | 30.5.2 / 29.4.15 / 7.3.2 / 12.2.3 | ts-jest supports TypeScript 6 and emits decorator metadata that NestJS DI needs (Vitest would need extra SWC wiring). Testcontainers gives real PostgreSQL for row-locking, constraint and rollback tests (requires Docker locally/CI). |
+| Tests | **Jest 30 + ts-jest 29.4** + `supertest` 7.3; real-PostgreSQL tests gated by `TEST_DATABASE_URL` (CI service container) | 30.5.2 / 29.4.15 / 7.3.2 | ts-jest supports TypeScript 6 and emits decorator metadata that NestJS DI needs (Vitest would need extra SWC wiring). Jest runs in ESM mode via Node `--experimental-vm-modules`. CI uses a `postgres:18` GitHub Actions service container rather than Testcontainers, so no Docker daemon is required on the runner or local machine; `@testcontainers/postgresql` is not installed. Real PostgreSQL tests cover row-locking, constraints and rollback from the ledger task onward. |
+| Lint / format | **oxlint 1.98** + **Prettier 3.10** (no ESLint, no Biome) | 1.98.0 / 3.10.3 | oxlint is fast, zero-config-ish and covers TypeScript, unicorn, import, node, promise and jest rules; correctness = error, suspicious = warn, with two narrow rule options (decorated empty Nest modules, `reflect-metadata` side-effect import). Prettier gives one deterministic format (`singleQuote`, `trailingComma: all`, `printWidth: 100`, LF) with Markdown excluded. ESLint's plugin ecosystem was not needed for this codebase; Biome's rule coverage for the chosen plugins is narrower. |
 
 - **Prisma not chosen:** its npm `latest` tag currently points to an 8.0 release candidate while the
   stable client line is 7.10.x; release-candidate churn is undesirable on money paths, and its
@@ -69,8 +70,45 @@ upgrading.
 - **ORM boundary rule (non-negotiable):** the ledger module owns all writes to ledger tables.
   Database constraints and triggers — not application code alone — enforce balanced transactions and
   append-only entries.
-- **Still to confirm when implementing the backend foundation:** lint/format tool (ESLint + Prettier
-  vs Biome), exact Argon2id parameters calibrated on the hosting CPU, and refresh-token lifetime.
+- **Still to confirm when implementing auth:** exact Argon2id parameters calibrated on the hosting
+  CPU and refresh-token lifetime. (Lint/format was decided with the backend foundation: oxlint +
+  Prettier — see the table above.)
+
+### Backend foundation notes (implemented 17 December 2026)
+
+- **Installed API dependencies (exact versions):** `@nestjs/common`/`core`/`platform-express` 12.7.2,
+  `@nestjs/config` 12.1.1, `@nestjs/swagger` 12.1.3, `nestjs-pino` 5.3.2, `pino` 10.4.0,
+  `pino-http` 11.0.0, `pg` 8.23.1, `zod` 4.6.7, `@standard-schema/spec` 1.1.0, `reflect-metadata`
+  0.2.2, `rxjs` 7.8.2. Dev: `@nestjs/cli` 12.0.15, `@nestjs/schematics` 12.0.17, `@nestjs/testing`
+  12.7.2, `typescript` 6.0.3, `jest` 30.5.2, `ts-jest` 29.4.15, `supertest` 7.3.2, `oxlint` 1.98.0,
+  `prettier` 3.10.3 (root), `@types/*` as pinned in `apps/api/package.json`.
+- **Not installed yet (deferred to their tasks):** Drizzle ORM/drizzle-kit, BullMQ/ioredis,
+  `@nestjs/jwt`, `@node-rs/argon2`, `@nestjs/throttler`, Sentry, Jest coverage thresholds and
+  `@testcontainers/postgresql`.
+- **Configuration:** one Zod schema (`apps/api/src/config/env.ts`) validates the environment through
+  `@nestjs/config`'s native Standard Schema support before the app serves traffic. `DATABASE_URL`
+  must be a `postgres(ql)://` URL; `DATABASE_SSL=disable` is rejected when `NODE_ENV=production`.
+  Env files are read from `apps/api/.env.local`, `apps/api/.env`, then the repo root `.env.local`,
+  `.env`; process environment always takes precedence.
+- **Logging:** `nestjs-pino` with request ids (`X-Request-Id` reused when 8–128 URL-safe chars, else
+  UUID), JSON output, `/v1/health/live` excluded from access logs, 4xx logged at `warn` and 5xx at
+  `error`. Redaction is case-sensitive and covers sensitive headers at `headers.*`/`req.headers.*`/
+  `res.headers.*` and sensitive field names at the top level and up to three levels deep. New
+  sensitive field names must be added to `SENSITIVE_FIELDS` and use those exact camelCase keys.
+- **Errors:** every failure returns `{ error: { code, message, details?, requestId } }`. Zod
+  validation failures return `400 VALIDATION_ERROR` with up to 20 `{ path, message }` details.
+  Unexpected errors and 5xx messages are replaced with generic text. Requests that fail before the
+  logger middleware (e.g. malformed JSON) still get a request id and matching `X-Request-Id` header.
+- **Database:** `DatabaseService` owns one lazy `pg.Pool` (`application_name=moneyhubx-api`, idle
+  error listener, bounded `SELECT 1` readiness probe with `DB_HEALTH_TIMEOUT_MS`, closed once on
+  shutdown). `GET /v1/health/live` is liveness; `GET /v1/health/ready` returns `200`/`503`.
+- **OpenAPI:** generated by `@nestjs/swagger` from Zod Standard Schema decorators and served only
+  outside production at `/docs` and `/docs/openapi.json`. Public routes are under the `/v1` prefix.
+- **CORS:** disabled unless `CORS_ORIGINS` lists allowed `http(s)` origins; allowed headers include
+  `Authorization`, `Content-Type`, `Idempotency-Key`, `X-Request-Id`; exposed headers
+  `X-Request-Id`, `Retry-After`.
+- **No money or identity behaviour:** there are no auth, wallet, ledger, job, escrow or payment
+  endpoints or tables in this task.
 
 ---
 
@@ -162,7 +200,7 @@ upgrading.
 | Queue / cache | **Render Key Value** (Valkey 8, Redis-compatible), paid disk-backed plan, same region | Private network only; configure `maxmemory-policy noeviction` for BullMQ. |
 | Admin web | Render Static Site (or equivalent CDN static hosting) | Static SPA, no server-side secrets, global CDN. |
 | Error monitoring | Sentry (API + admin + mobile builds) with PII scrubbing | Pair with structured Pino logs, uptime checks and alerts on callback failures, queue depth and reconciliation mismatch. |
-| Source, CI, security scanning | Private GitHub repository + GitHub Actions; branch protection, Dependabot, CodeQL, secret scanning/push protection | CI added with the backend foundation: `npm ci`, typecheck, lint, tests (incl. Testcontainers PostgreSQL), dependency audit. |
+| Source, CI, security scanning | Private GitHub repository + GitHub Actions; branch protection, Dependabot, CodeQL, secret scanning/push protection | CI added with the backend foundation (`.github/workflows/ci.yml`): `npm ci`, format check, lint, typecheck, unit tests with a `postgres:18` service container (`TEST_DATABASE_URL`), e2e tests, build, `npm audit --omit=dev`. Branch protection, Dependabot, CodeQL and secret scanning are still to be enabled on GitHub. |
 
 - **Why Render over Railway:** Render's Frankfurt region is its closest to Nairobi (Railway's
   closest is Amsterdam), and Render documents paid Postgres PITR, HA/read replicas, private
